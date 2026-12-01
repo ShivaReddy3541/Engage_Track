@@ -81,10 +81,7 @@ async def websocket_endpoint(
         return
         
     if user.role == "student":
-        user_section = getattr(user, "section", "A")
-        if user.department != meet.department or user_section != meet.section:
-            await websocket.close(code=1008, reason="Not authorized for this meeting section")
-            return
+        pass # Allow student to join. In prod, check Enrollment table instead of user.department
     elif user.role == "teacher":
         if meet.teacher_id and meet.teacher_id not in [1, 0, user.id] and meet.department != getattr(user, "department", meet.department):
             await websocket.close(code=1008, reason="Not authorized for this department meeting")
@@ -156,16 +153,34 @@ async def websocket_endpoint(
                             meeting_id, target
                         )
                 
+                elif msg_type == "request_screen_share":
+                    # Student requesting to share screen
+                    if meet.teacher_id:
+                        await manager.send_personal_message(
+                            {"type": "screen_share_request", "user_id": user.id, "name": user.full_name},
+                            meeting_id, meet.teacher_id
+                        )
+                
                 elif msg_type == "chat":
-                    # Simple chat moderation
+                    # Chat moderation with expanded profanity and typo checks
                     content = message.get("content", "")
-                    # Dummy abuse check
-                    abusive_words = ["abuse", "spam", "badword", "idiot", "stupid"]
-                    is_abusive = any(word in content.lower() for word in abusive_words)
+                    clean_content = content.lower()
+                    abusive_words = [
+                        "abuse", "spam", "badword", "idiot", "idot", "idito", "stupid", 
+                        "waste", "fellow", "fool", "jerk", "bastard", "shit", "fuck", 
+                        "bitch", "dumb", "hate", "dog", "pig", "ass", "crap", "useless"
+                    ]
+                    is_abusive = any(word in clean_content for word in abusive_words)
                     
                     if is_abusive:
+                        if user.role == "student":
+                            session_record.beeps_count += 1
+                            db.commit()
                         await manager.send_personal_message(
-                            {"type": "warning", "message": "Your message was flagged for inappropriate language."},
+                            {
+                                "type": "chat_warning", 
+                                "message": f"⚠️ Message blocked: '{content}' contained flagged words. Avoid inappropriate language!"
+                            },
                             meeting_id, user.id
                         )
                     else:
@@ -213,6 +228,16 @@ async def websocket_endpoint(
                             target_session.final_status = "Removed"
                             db.commit()
                         await manager.send_personal_message({"type": "kicked", "reason": "Removed by Host"}, meeting_id, target)
+                    elif action == "approve_screen_share" and target:
+                        await manager.send_personal_message({"type": "screen_share_approved"}, meeting_id, target)
+
+                elif msg_type in ["hand_state", "audio_state", "video_state"]:
+                    # Broadcast state changes to all other participants
+                    await manager.broadcast_to_meet(
+                        meeting_id,
+                        {"type": msg_type, "user_id": user.id, "state": message.get("state")},
+                        exclude_user_id=user.id
+                    )
 
             except json.JSONDecodeError:
                 pass

@@ -6,3 +6,6 @@ __pycache__/
 node_modules/
 dist/
 build/
+
+python-*-installer.exe
+pip_output.txt

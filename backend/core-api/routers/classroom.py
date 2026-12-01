@@ -34,6 +34,20 @@ def create_class(
     db.add(new_class)
     db.commit()
     db.refresh(new_class)
+
+    # Auto-enroll students in the matching department & section
+    from shared.models import Enrollment, PreRegisteredStudent
+    students = db.query(User).filter(
+        User.role == "student",
+        User.department == new_class.department
+    ).all()
+    for s in students:
+        pre = db.query(PreRegisteredStudent).filter_by(roll_number=s.roll_number).first()
+        if not pre or pre.section == new_class.section or not new_class.section:
+            if not db.query(Enrollment).filter_by(student_id=s.id, class_id=new_class.id).first():
+                db.add(Enrollment(student_id=s.id, class_id=new_class.id))
+    db.commit()
+
     return new_class
 
 @router.get("", response_model=List[ClassOut])
@@ -49,12 +63,21 @@ def get_classes(
         return db.query(Class).filter(Class.teacher_id == current_user.id).all()
         
     elif current_user.role == "student":
-        # Get classes matching the student's department and section
-        from shared.models import PreRegisteredStudent
+        # Get classes matching student's department and section, or direct enrollments
+        from shared.models import PreRegisteredStudent, Enrollment
+        from sqlalchemy import or_
         student_info = db.query(PreRegisteredStudent).filter(PreRegisteredStudent.roll_number == current_user.roll_number).first()
-        if student_info:
-            return db.query(Class).filter(Class.department == student_info.department, Class.section == student_info.section).all()
-        return []
+        dept = student_info.department if student_info else (current_user.department or "CSE")
+        sec = student_info.section if student_info else "A"
+        
+        enrolled_ids = [e.class_id for e in db.query(Enrollment).filter(Enrollment.student_id == current_user.id).all()]
+        return db.query(Class).filter(
+            or_(
+                Class.department == dept,
+                Class.id.in_(enrolled_ids) if enrolled_ids else False
+            )
+        ).all()
+    return []
         
     return []
 

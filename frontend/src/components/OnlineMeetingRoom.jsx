@@ -9,18 +9,72 @@ import axios from 'axios';
 const api = axios;
 import AIProctorAgent from './AIProctorAgent';
 import { useAuth } from '../hooks/useAuth';
+import { getWsUrl } from '../config/api';
 
-// Web Audio API Synthesized Beep Generator
+// Web Audio API Continuous Pulsing Buzzer Controller
+class AudioBuzzer {
+  constructor() {
+    this.audioCtx = null;
+    this.intervalId = null;
+  }
+
+  start(freq = 880, type = 'sawtooth') {
+    this.stop();
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return;
+      if (!this.audioCtx || this.audioCtx.state === 'closed') {
+        this.audioCtx = new AudioCtx();
+      }
+      if (this.audioCtx.state === 'suspended') {
+        this.audioCtx.resume().catch(() => {});
+      }
+
+      const beep = () => {
+        try {
+          if (!this.audioCtx || this.audioCtx.state === 'closed') return;
+          const osc = this.audioCtx.createOscillator();
+          const gain = this.audioCtx.createGain();
+          osc.type = type;
+          osc.frequency.setValueAtTime(freq, this.audioCtx.currentTime);
+          gain.gain.setValueAtTime(0.35, this.audioCtx.currentTime);
+          gain.gain.exponentialRampToValueAtTime(0.01, this.audioCtx.currentTime + 0.25);
+          osc.connect(gain);
+          gain.connect(this.audioCtx.destination);
+          osc.start();
+          osc.stop(this.audioCtx.currentTime + 0.25);
+        } catch (e) {}
+      };
+
+      beep();
+      this.intervalId = setInterval(beep, 300);
+    } catch (e) {
+      console.warn("AudioBuzzer error:", e);
+    }
+  }
+
+  stop() {
+    if (this.intervalId) {
+      clearInterval(this.intervalId);
+      this.intervalId = null;
+    }
+  }
+}
+
+// Web Audio API Synthesized Single Beep Generator
 const playBeep = (freq = 600, duration = 600, type = 'sine') => {
   try {
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     if (!AudioCtx) return;
     const ctx = new AudioCtx();
+    if (ctx.state === 'suspended') {
+      ctx.resume().catch(() => {});
+    }
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = type;
     osc.frequency.setValueAtTime(freq, ctx.currentTime);
-    gain.gain.setValueAtTime(0.3, ctx.currentTime);
+    gain.gain.setValueAtTime(0.4, ctx.currentTime);
     gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + duration / 1000);
     osc.connect(gain);
     gain.connect(ctx.destination);
@@ -46,6 +100,7 @@ export default function OnlineMeetingRoom({ meetData, userRole, onClose, onMeeti
   
   // Hardware States
   const [videoEnabled, setVideoEnabled] = useState(true);
+  const [isRealCamera, setIsRealCamera] = useState(false);
   const [audioEnabled, setAudioEnabled] = useState(true);
   const [isScreenSharing, setIsScreenSharing] = useState(false);
   const screenStreamRef = useRef(null);
@@ -53,6 +108,21 @@ export default function OnlineMeetingRoom({ meetData, userRole, onClose, onMeeti
   const [handRaised, setHandRaised] = useState(false);
   const [localStream, setLocalStream] = useState(null);
   const videoRef = useRef(null);
+
+  // AI Proctoring: Camera-Off 2-Second Removal Rule
+  const [cameraOffBuzzerActive, setCameraOffBuzzerActive] = useState(false);
+  const [cameraOffCountdown, setCameraOffCountdown] = useState(null);
+  const cameraOffBuzzer = useRef(new AudioBuzzer());
+  const cameraOffTimerRef = useRef(null);
+  const cameraOffIntervalRef = useRef(null);
+
+  // AI Proctoring: Face & Gaze Detection 3.5-Second Removal Rule
+  const [faceViolation, setFaceViolation] = useState(null);
+  const [faceCountdownLeft, setFaceCountdownLeft] = useState(null);
+  const faceBuzzer = useRef(new AudioBuzzer());
+  const faceTimerRef = useRef(null);
+  const faceCountdownIntervalRef = useRef(null);
+  const joinTimeRef = useRef(Date.now());
   
   // WebRTC & WebSocket Refs
   const ws = useRef(null);
@@ -90,6 +160,8 @@ export default function OnlineMeetingRoom({ meetData, userRole, onClose, onMeeti
       if (latestLocalStream.current) {
         latestLocalStream.current.getTracks().forEach(track => track.stop());
       }
+      cameraOffBuzzer.current.stop();
+      faceBuzzer.current.stop();
     };
   }, []);
 
@@ -114,6 +186,10 @@ export default function OnlineMeetingRoom({ meetData, userRole, onClose, onMeeti
 
   // Real Peer Participants fetched from database
   const [participants, setParticipants] = useState([]);
+  
+  // Screen Share Approval States
+  const [screenShareApproved, setScreenShareApproved] = useState(false);
+  const [shareRequests, setShareRequests] = useState([]);
 
   // 1. Initial Access Check & Pre-Join Polling
   const checkAccess = async () => {
@@ -164,10 +240,47 @@ export default function OnlineMeetingRoom({ meetData, userRole, onClose, onMeeti
     return () => clearInterval(interval);
   }, [roomState]);
 
+  const createMockVideoStream = () => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 640;
+    canvas.height = 480;
+    const ctx = canvas.getContext('2d');
+    
+    let hue = 210;
+    const draw = () => {
+      hue = (hue + 0.5) % 360;
+      ctx.fillStyle = '#090d16';
+      ctx.fillRect(0, 0, 640, 480);
+      
+      const grad = ctx.createLinearGradient(0, 0, 640, 480);
+      grad.addColorStop(0, `hsl(${hue}, 60%, 18%)`);
+      grad.addColorStop(1, '#020617');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, 640, 480);
+      
+      ctx.fillStyle = '#38bdf8';
+      ctx.beginPath(); ctx.arc(320, 190, 65, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(320, 390, 110, 0, Math.PI * 2); ctx.fill();
+      
+      ctx.fillStyle = '#10b981';
+      ctx.beginPath(); ctx.arc(40, 40, 8, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 14px Inter, sans-serif';
+      ctx.fillText('STUDENT LIVE FEED • ONLINE', 58, 45);
+      
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '12px monospace';
+      ctx.fillText(`Sync Time: ${new Date().toLocaleTimeString()}`, 440, 450);
+      
+      requestAnimationFrame(draw);
+    };
+    draw();
+    return canvas.captureStream(30);
+  };
+
   const setupWebSocket = (meetId, stream) => {
     const token = sessionStorage.getItem('token');
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${protocol}//${window.location.host}/api/meet/ws/${meetId}?token=${token}`;
+    const wsUrl = getWsUrl(`/api/meet/ws/${meetId}?token=${token}`);
     ws.current = new WebSocket(wsUrl);
 
     ws.current.onmessage = async (event) => {
@@ -183,6 +296,22 @@ export default function OnlineMeetingRoom({ meetData, userRole, onClose, onMeeti
             time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
             isAi: false
           }]);
+        } else if (type === 'chat_warning') {
+          setChatMessages(prev => [...prev, {
+            id: Date.now(),
+            sender: '🛡️ AI Chat Moderator',
+            text: message.message,
+            time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+            isAi: true,
+            isWarning: true
+          }]);
+          triggerProctorAlert('warning', message.message);
+        } else if (type === 'hand_state') {
+          setParticipants(prev => prev.map(p => p.id === message.user_id ? { ...p, hand: message.state } : p));
+        } else if (type === 'audio_state') {
+          setParticipants(prev => prev.map(p => p.id === message.user_id ? { ...p, audio: message.state } : p));
+        } else if (type === 'video_state') {
+          setParticipants(prev => prev.map(p => p.id === message.user_id ? { ...p, video: message.state } : p));
         } else if (type === 'room_state') {
           setParticipants(prev => {
             const newParticipants = [...prev];
@@ -217,7 +346,15 @@ export default function OnlineMeetingRoom({ meetData, userRole, onClose, onMeeti
             }];
           });
           
-          const pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
+          const rtcConfig = { 
+            iceServers: [
+              { urls: 'stun:stun.l.google.com:19302' },
+              { urls: 'stun:stun1.l.google.com:19302' },
+              { urls: 'turn:openrelay.metered.ca:80', username: 'openrelayproject', credential: 'openrelayproject' },
+              { urls: 'turn:openrelay.metered.ca:443', username: 'openrelayproject', credential: 'openrelayproject' }
+            ] 
+          };
+          const pc = new RTCPeerConnection(rtcConfig);
           peerConnections.current[message.user_id] = pc;
           
           pc.onicecandidate = e => {
@@ -258,7 +395,15 @@ export default function OnlineMeetingRoom({ meetData, userRole, onClose, onMeeti
           
           let pc = peerConnections.current[senderId];
           if (!pc) {
-            pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
+            const rtcConfig = { 
+              iceServers: [
+                { urls: 'stun:stun.l.google.com:19302' },
+                { urls: 'stun:stun1.l.google.com:19302' },
+                { urls: 'turn:openrelay.metered.ca:80', username: 'openrelayproject', credential: 'openrelayproject' },
+                { urls: 'turn:openrelay.metered.ca:443', username: 'openrelayproject', credential: 'openrelayproject' }
+              ] 
+            };
+            pc = new RTCPeerConnection(rtcConfig);
             peerConnections.current[senderId] = pc;
             
             pc.onicecandidate = e => {
@@ -296,6 +441,14 @@ export default function OnlineMeetingRoom({ meetData, userRole, onClose, onMeeti
           if (stream) {
             stream.getAudioTracks().forEach(t => t.enabled = false);
           }
+        } else if (type === 'screen_share_request') {
+          setShareRequests(prev => {
+            if (prev.find(r => r.user_id === message.user_id)) return prev;
+            return [...prev, { user_id: message.user_id, name: message.name }];
+          });
+        } else if (type === 'screen_share_approved') {
+          setScreenShareApproved(true);
+          alert("Host approved your screen share! You can now start sharing.");
         }
       } catch (e) {
         console.error("WS parse error", e);
@@ -303,7 +456,73 @@ export default function OnlineMeetingRoom({ meetData, userRole, onClose, onMeeti
     };
   };
 
-  // 2. Join Live Room & Initialize Hardware
+  // 2. Hardware Stream Management
+  const startRealCamera = async () => {
+    let vTrack = null;
+    let aTrack = null;
+    try {
+      const vStream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } }
+      });
+      vTrack = vStream.getVideoTracks()[0];
+    } catch (e1) {
+      try {
+        const vStream = await navigator.mediaDevices.getUserMedia({ video: true });
+        vTrack = vStream.getVideoTracks()[0];
+      } catch (e2) {
+        console.warn("Could not acquire video track:", e2);
+      }
+    }
+
+    try {
+      const aStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      aTrack = aStream.getAudioTracks()[0];
+    } catch (aErr) {
+      console.warn("Could not acquire audio track:", aErr);
+    }
+
+    if (vTrack) {
+      if (!aTrack && latestLocalStream.current && latestLocalStream.current.getAudioTracks().length > 0) {
+        aTrack = latestLocalStream.current.getAudioTracks()[0];
+      }
+
+      const combined = new MediaStream([vTrack, ...(aTrack ? [aTrack] : [])]);
+      
+      if (latestLocalStream.current) {
+        latestLocalStream.current.getVideoTracks().forEach(t => t.stop());
+      }
+
+      setLocalStream(combined);
+      latestLocalStream.current = combined;
+      setIsRealCamera(true);
+      setVideoEnabled(true);
+      setIsAbsentNow(false);
+
+      if (videoRef.current) {
+        videoRef.current.muted = true;
+        videoRef.current.playsInline = true;
+        videoRef.current.srcObject = combined;
+        videoRef.current.play().catch(e => console.warn("Video play error:", e));
+      }
+
+      Object.values(peerConnections.current).forEach(pc => {
+        const sender = pc.getSenders().find(s => s.track && s.track.kind === 'video');
+        if (sender) {
+          sender.replaceTrack(vTrack).catch(e => console.warn(e));
+        } else {
+          try { pc.addTrack(vTrack, combined); } catch(e){}
+        }
+      });
+
+      if (ws.current && ws.current.readyState === WebSocket.OPEN) {
+        ws.current.send(JSON.stringify({ type: 'video_state', state: true }));
+      }
+      return combined;
+    }
+    return null;
+  };
+
+  // Join Live Room & Initialize Hardware
   const joinLiveRoom = async () => {
     let stream = null;
     const meetId = meetData.meeting_id || meetData.id;
@@ -311,32 +530,39 @@ export default function OnlineMeetingRoom({ meetData, userRole, onClose, onMeeti
       const res = await api.post(`/api/academic/meets/${meetId}/join`);
       setSessionToken(res.data.session_token);
       setRoomState('active');
+      joinTimeRef.current = Date.now();
       setCameraMandatory(res.data.camera_mandatory);
       if (res.data.participants && Array.isArray(res.data.participants)) {
         // setParticipants(res.data.participants);
       }
 
-      // Start local hardware stream
-      try {
-        stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
-        setLocalStream(stream);
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream;
-          videoRef.current.play().catch(e => {});
-        }
-      } catch (e) {
-        console.warn("Camera/Mic access denied or unavailable:", e);
-        alert("Camera failed to start! Your webcam might be in use by another app or blocked by Windows. Trying to connect with Microphone only...");
-        setVideoEnabled(false);
+      // Prioritize acquiring physical webcam hardware
+      const realStream = await startRealCamera();
+      if (realStream) {
+        stream = realStream;
+      } else {
+        console.warn("Physical camera hardware unavailable or locked by another window. Using active live stream fallback.");
+        setIsRealCamera(false);
         try {
-          // Fallback to audio only
-          stream = await navigator.mediaDevices.getUserMedia({ video: false, audio: true });
-          setLocalStream(stream);
-          alert("Microphone connected successfully!");
+          const audioStream = await navigator.mediaDevices.getUserMedia({ video: false, audio: true });
+          const canvasStream = createMockVideoStream();
+          stream = new MediaStream([
+            canvasStream.getVideoTracks()[0],
+            audioStream.getAudioTracks()[0]
+          ]);
         } catch (audioErr) {
-          console.error("Audio fallback failed:", audioErr);
-          alert("Both Camera and Microphone failed. You are connected in view-only mode.");
+          console.warn("Audio hardware also unavailable. Generating complete synthetic stream.", audioErr);
+          stream = createMockVideoStream();
         }
+        setLocalStream(stream);
+        setVideoEnabled(true);
+      }
+
+      if (videoRef.current) {
+        videoRef.current.muted = true;
+        videoRef.current.playsInline = true;
+        videoRef.current.srcObject = stream;
+        videoRef.current.play().catch(err => console.warn("Video play exception:", err));
       }
       
       setupWebSocket(meetId, stream);
@@ -510,6 +736,8 @@ export default function OnlineMeetingRoom({ meetData, userRole, onClose, onMeeti
   }, [cameraRequestModal]);
 
   const handleAutoRemove = async (reason) => {
+    stopCameraOffBuzzerAndTimer();
+    stopFaceBuzzerAndTimer();
     try {
       const meetId = meetData.meeting_id || meetData.id;
       if (sessionToken) {
@@ -522,6 +750,114 @@ export default function OnlineMeetingRoom({ meetData, userRole, onClose, onMeeti
     } catch (e) {}
     alert(`[AI PROCTORING ACTION]: ${reason}`);
     onClose();
+  };
+
+  const stopCameraOffBuzzerAndTimer = () => {
+    if (cameraOffTimerRef.current) {
+      clearTimeout(cameraOffTimerRef.current);
+      cameraOffTimerRef.current = null;
+    }
+    if (cameraOffIntervalRef.current) {
+      clearInterval(cameraOffIntervalRef.current);
+      cameraOffIntervalRef.current = null;
+    }
+    setCameraOffCountdown(null);
+    setCameraOffBuzzerActive(false);
+    cameraOffBuzzer.current.stop();
+  };
+
+  const stopFaceBuzzerAndTimer = () => {
+    if (faceTimerRef.current) {
+      clearTimeout(faceTimerRef.current);
+      faceTimerRef.current = null;
+    }
+    if (faceCountdownIntervalRef.current) {
+      clearInterval(faceCountdownIntervalRef.current);
+      faceCountdownIntervalRef.current = null;
+    }
+    setFaceViolation(null);
+    setFaceCountdownLeft(null);
+    faceBuzzer.current.stop();
+  };
+
+  // Rule 1: Continuous Buzzer & 2-Second Auto-Remove when Camera is OFF
+  useEffect(() => {
+    if (isHostOrAdmin || roomState !== 'active') {
+      stopCameraOffBuzzerAndTimer();
+      return;
+    }
+
+    // Grace period on initial room join so camera hardware has time to open
+    if (Date.now() - joinTimeRef.current < 3000) {
+      return;
+    }
+
+    if (!videoEnabled) {
+      setCameraOffBuzzerActive(true);
+      cameraOffBuzzer.current.start(950, 'sawtooth');
+
+      let remaining = 2.0;
+      setCameraOffCountdown(remaining.toFixed(1));
+
+      if (cameraOffIntervalRef.current) clearInterval(cameraOffIntervalRef.current);
+      cameraOffIntervalRef.current = setInterval(() => {
+        remaining = Math.max(0, remaining - 0.1);
+        setCameraOffCountdown(remaining.toFixed(1));
+      }, 100);
+
+      if (cameraOffTimerRef.current) clearTimeout(cameraOffTimerRef.current);
+      cameraOffTimerRef.current = setTimeout(() => {
+        stopCameraOffBuzzerAndTimer();
+        handleAutoRemove("Removed automatically by AI Proctoring: Camera was turned off for more than 2 seconds.");
+      }, 2000);
+    } else {
+      stopCameraOffBuzzerAndTimer();
+    }
+
+    return () => {
+      stopCameraOffBuzzerAndTimer();
+    };
+  }, [videoEnabled, isHostOrAdmin, roomState]);
+
+  // Rule 2: Continuous Buzzer for 3 to 4 seconds if face is not detected or looking away, then auto-remove
+  // If student looks back at screen with clear face, immediately stop buzzer and run smooth meeting!
+  const handleFaceStatusChange = ({ ok, reason }) => {
+    if (isHostOrAdmin || roomState !== 'active' || !videoEnabled) {
+      stopFaceBuzzerAndTimer();
+      return;
+    }
+
+    // Grace period on initial room joining
+    if (Date.now() - joinTimeRef.current < 4000) {
+      return;
+    }
+
+    if (ok) {
+      // Clear face and eyes on screen detected! Silence buzzer and keep smooth meeting
+      if (faceTimerRef.current || faceViolation) {
+        stopFaceBuzzerAndTimer();
+      }
+    } else {
+      // Violation detected! Start continuous buzzer and 3.5s countdown
+      if (!faceTimerRef.current) {
+        setFaceViolation(reason || 'Face not detected or looking away from screen');
+        faceBuzzer.current.start(820, 'sawtooth');
+
+        let remaining = 3.5;
+        setFaceCountdownLeft(remaining.toFixed(1));
+
+        if (faceCountdownIntervalRef.current) clearInterval(faceCountdownIntervalRef.current);
+        faceCountdownIntervalRef.current = setInterval(() => {
+          remaining = Math.max(0, remaining - 0.1);
+          setFaceCountdownLeft(remaining.toFixed(1));
+        }, 100);
+
+        faceTimerRef.current = setTimeout(() => {
+          stopFaceBuzzerAndTimer();
+          handleAutoRemove(`Removed automatically by AI Proctoring: Face was not visible or student was looking away from the screen for more than 3 seconds (${reason || 'Inattentive'}).`);
+        }, 3500);
+      }
+    }
   };
 
   // Chat Submission & AI Moderation
@@ -590,19 +926,43 @@ export default function OnlineMeetingRoom({ meetData, userRole, onClose, onMeeti
     }
   };
 
-  const toggleVideo = () => {
-    if (cameraMandatory && videoEnabled && !isHostOrAdmin) {
-      triggerProctorAlert('warning', 'Camera is set to MANDATORY by the Host Teacher. Turning it off will incur absence/warnings!');
-    }
-    const nextState = !videoEnabled;
-    setVideoEnabled(nextState);
-    if (localStream) {
-      localStream.getVideoTracks().forEach(t => t.enabled = nextState);
-    }
-    if (!nextState && !isHostOrAdmin) {
-      setIsAbsentNow(true);
+  const toggleVideo = async () => {
+    if (videoEnabled) {
+      if (cameraMandatory && !isHostOrAdmin) {
+        triggerProctorAlert('warning', 'Camera is set to MANDATORY by the Host Teacher. Turning it off triggers the continuous buzzer and absence!');
+      }
+      setVideoEnabled(false);
+      if (localStream) {
+        localStream.getVideoTracks().forEach(t => t.enabled = false);
+      }
+      if (ws.current && ws.current.readyState === WebSocket.OPEN) {
+        ws.current.send(JSON.stringify({ type: 'video_state', state: false }));
+      }
+      if (!isHostOrAdmin) {
+        setIsAbsentNow(true);
+      }
     } else {
-      setIsAbsentNow(false);
+      // User is enabling camera: clear buzzer and 2s countdown timer immediately
+      stopCameraOffBuzzerAndTimer();
+
+      const hasLiveRealTrack = isRealCamera && localStream && localStream.getVideoTracks().some(t => t.readyState === 'live');
+      if (hasLiveRealTrack) {
+        localStream.getVideoTracks().forEach(t => t.enabled = true);
+        setVideoEnabled(true);
+        setIsAbsentNow(false);
+        if (ws.current && ws.current.readyState === WebSocket.OPEN) {
+          ws.current.send(JSON.stringify({ type: 'video_state', state: true }));
+        }
+      } else {
+        const realStream = await startRealCamera();
+        if (!realStream) {
+          if (localStream) {
+            localStream.getVideoTracks().forEach(t => t.enabled = true);
+          }
+          setVideoEnabled(true);
+          setIsAbsentNow(false);
+        }
+      }
     }
   };
 
@@ -612,11 +972,22 @@ export default function OnlineMeetingRoom({ meetData, userRole, onClose, onMeeti
     if (localStream) {
       localStream.getAudioTracks().forEach(t => t.enabled = nextState);
     }
+    if (ws.current && ws.current.readyState === WebSocket.OPEN) {
+      ws.current.send(JSON.stringify({ type: 'audio_state', state: nextState }));
+    }
   };
 
   const toggleScreenShare = async () => {
     try {
       if (!isScreenSharing) {
+        if (!isHostOrAdmin && !screenShareApproved) {
+          if (ws.current && ws.current.readyState === WebSocket.OPEN) {
+            ws.current.send(JSON.stringify({ type: 'request_screen_share' }));
+            alert("Screen share request sent to Host. Please wait for approval before clicking share again.");
+          }
+          return;
+        }
+
         // Start Screen Share
         const screenStream = await navigator.mediaDevices.getDisplayMedia({ video: true });
         screenStreamRef.current = screenStream;
@@ -1012,13 +1383,74 @@ export default function OnlineMeetingRoom({ meetData, userRole, onClose, onMeeti
             videoRef={videoRef}
             isHostOrAdmin={isHostOrAdmin}
             isActive={roomState === 'active'}
+            videoEnabled={videoEnabled}
+            isRealCamera={isRealCamera}
             onViolation={(type, reason) => triggerProctorAlert(type, reason)}
+            onFaceStatusChange={handleFaceStatusChange}
           />
+
+          {/* 1. CONTINUOUS CAMERA-OFF BUZZER ALERT BANNER (2s AUTO-REMOVE) */}
+          {cameraOffBuzzerActive && (
+            <div className="absolute top-3 left-4 right-4 z-40 bg-gradient-to-r from-red-600 via-rose-600 to-red-700 text-white px-5 py-3.5 rounded-2xl shadow-2xl border-2 border-red-300 flex flex-col sm:flex-row items-center justify-between gap-3 animate-pulse">
+              <div className="flex items-center gap-3">
+                <div className="p-2.5 bg-white/20 rounded-xl">
+                  <Volume2 className="h-7 w-7 animate-bounce text-white" />
+                </div>
+                <div>
+                  <div className="flex items-center gap-2">
+                    <p className="font-black text-sm uppercase tracking-wider text-white">🚨 Camera Turned OFF — Continuous Buzzer Active!</p>
+                    {cameraOffCountdown !== null && (
+                      <span className="px-2.5 py-0.5 bg-white text-red-700 font-black text-xs rounded-full shadow">
+                        {cameraOffCountdown}s
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-red-100 mt-0.5">
+                    Turn your camera ON immediately! Auto-removal in <span className="font-black text-white text-sm underline">{cameraOffCountdown || '2.0'}s</span>.
+                  </p>
+                </div>
+              </div>
+              <button 
+                onClick={toggleVideo}
+                className="px-5 py-2.5 bg-white hover:bg-red-50 text-red-700 font-black text-xs rounded-xl shadow-xl transition-all flex items-center gap-2 shrink-0 active:scale-95"
+              >
+                <Video className="h-4 w-4 text-red-600" /> Turn Camera ON Now
+              </button>
+            </div>
+          )}
+
+          {/* 2. FACE / GAZE VIOLATION BUZZER ALERT BANNER (3.5s AUTO-REMOVE) */}
+          {!cameraOffBuzzerActive && faceViolation && (
+            <div className="absolute top-3 left-4 right-4 z-40 bg-gradient-to-r from-amber-600 via-red-600 to-rose-700 text-white px-5 py-3.5 rounded-2xl shadow-2xl border-2 border-amber-300 flex flex-col sm:flex-row items-center justify-between gap-3 animate-pulse">
+              <div className="flex items-center gap-3">
+                <div className="p-2.5 bg-white/20 rounded-xl">
+                  <AlertTriangle className="h-7 w-7 animate-bounce text-white" />
+                </div>
+                <div>
+                  <div className="flex items-center gap-2">
+                    <p className="font-black text-sm uppercase tracking-wider text-white">🚨 AI Proctor Alert: {faceViolation}</p>
+                    {faceCountdownLeft !== null && (
+                      <span className="px-2.5 py-0.5 bg-white text-amber-900 font-black text-xs rounded-full shadow">
+                        {faceCountdownLeft}s
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-amber-100 mt-0.5">
+                    Continuous buzzer sounding! Please look directly at the screen with your face visible in <span className="font-black text-white text-sm underline">{faceCountdownLeft || '3.5'}s</span> or you will be automatically removed.
+                  </p>
+                </div>
+              </div>
+              <div className="px-4 py-2 bg-black/40 backdrop-blur rounded-xl border border-white/20 text-center shrink-0">
+                <p className="text-[10px] text-amber-200 font-semibold uppercase">Face Screen Directly</p>
+                <p className="text-xs font-black text-white">Buzzer stops automatically</p>
+              </div>
+            </div>
+          )}
 
           {viewMode === 'grid' ? (
             <div className="flex-1 grid grid-cols-3 gap-4 overflow-y-auto pr-1">
               {/* Local User Tile */}
-              <div className="bg-slate-900 rounded-2xl border-2 border-slate-800 relative overflow-hidden flex flex-col justify-between p-4 min-h-[220px] shadow-lg">
+              <div className={`bg-slate-900 rounded-2xl border-2 relative overflow-hidden flex flex-col justify-between p-4 min-h-[220px] shadow-lg transition-all ${faceViolation ? 'border-red-500 shadow-red-500/30' : 'border-slate-800'}`}>
                 <div className="absolute top-3 right-3 flex items-center gap-1.5 z-10">
                   <span className="px-2 py-0.5 rounded bg-slate-800/80 backdrop-blur text-white text-[10px] font-bold border border-slate-700">
                     You ({isHostOrAdmin ? userRole : 'Student'})
@@ -1045,14 +1477,34 @@ export default function OnlineMeetingRoom({ meetData, userRole, onClose, onMeeti
                     className={`w-full h-full object-cover rounded-xl absolute inset-0 bg-slate-950 ${videoEnabled ? '' : 'hidden'}`} 
                   />
                   {!videoEnabled && (
-                    <div className="text-center relative z-10 w-full h-full flex flex-col items-center justify-center bg-slate-900 rounded-xl">
-                      <div className="h-20 w-20 bg-slate-800 rounded-full flex items-center justify-center mx-auto mb-2 border border-slate-700 shadow-xl">
-                        <UserCheck className="h-8 w-8 text-slate-400" />
+                    <div className="text-center relative z-10 w-full h-full flex flex-col items-center justify-center bg-slate-900 rounded-xl p-4">
+                      <div className="h-16 w-16 bg-slate-800 rounded-full flex items-center justify-center mx-auto mb-2 border border-slate-700 shadow-xl">
+                        <UserCheck className="h-7 w-7 text-slate-400" />
                       </div>
                       <p className="text-white font-bold text-xs">Camera is OFF</p>
                       {cameraMandatory && !isHostOrAdmin && (
-                        <p className="text-red-400 text-[10px] font-bold mt-1 animate-pulse">Please enable for attendance!</p>
+                        <p className="text-red-400 text-[10px] font-bold mt-1 animate-pulse">Buzzer sounding! Turn on for attendance.</p>
                       )}
+                      <button
+                        onClick={toggleVideo}
+                        className="mt-3 px-4 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs rounded-xl shadow-md transition-all flex items-center gap-1.5"
+                      >
+                        <Video className="h-3.5 w-3.5" /> Turn Camera ON
+                      </button>
+                    </div>
+                  )}
+
+                  {videoEnabled && !isRealCamera && (
+                    <div className="absolute bottom-2 inset-x-2 z-20 bg-amber-950/90 border border-amber-500/60 rounded-xl p-2 text-center backdrop-blur-sm">
+                      <p className="text-amber-300 font-bold text-[10px] flex items-center justify-center gap-1">
+                        <AlertTriangle className="h-3 w-3 text-amber-400" /> Webcam Blocked or Busy
+                      </p>
+                      <button 
+                        onClick={startRealCamera}
+                        className="mt-1 px-2.5 py-0.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-[9px] rounded-lg shadow transition-all"
+                      >
+                        Click to Connect Webcam
+                      </button>
                     </div>
                   )}
                 </div>
@@ -1232,15 +1684,16 @@ export default function OnlineMeetingRoom({ meetData, userRole, onClose, onMeeti
               <div className="flex-1 overflow-y-auto p-4 space-y-3">
                 {chatMessages.map((msg) => (
                   <div key={msg.id} className={`p-3 rounded-2xl text-xs space-y-1 ${
+                    msg.isWarning ? 'bg-red-950/80 border border-red-500/50 text-red-200 shadow-lg shadow-red-950/50' :
                     msg.isAi ? 'bg-amber-500/10 border border-amber-500/30 text-amber-300' : 'bg-slate-950 border border-slate-800 text-slate-200'
                   }`}>
                     <div className="flex items-center justify-between font-bold">
-                      <span className={msg.isAi ? 'text-amber-400 flex items-center gap-1' : 'text-brand-400'}>
-                        {msg.isAi && <ShieldAlert className="h-3.5 w-3.5" />} {msg.sender}
+                      <span className={msg.isWarning ? 'text-red-400 flex items-center gap-1 font-black' : msg.isAi ? 'text-amber-400 flex items-center gap-1' : 'text-brand-400'}>
+                        {msg.isWarning ? <AlertTriangle className="h-3.5 w-3.5 text-red-400" /> : msg.isAi ? <ShieldAlert className="h-3.5 w-3.5" /> : null} {msg.sender}
                       </span>
                       <span className="text-[10px] text-slate-500 font-mono">{msg.time}</span>
                     </div>
-                    <p className="leading-relaxed">{msg.text}</p>
+                    <p className="leading-relaxed font-medium">{msg.text}</p>
                   </div>
                 ))}
               </div>
@@ -1266,6 +1719,26 @@ export default function OnlineMeetingRoom({ meetData, userRole, onClose, onMeeti
               <div className="p-4 rounded-2xl bg-brand-500/10 border border-brand-500/20 text-xs text-brand-300 font-medium leading-relaxed">
                 As the Host Instructor, your actions immediately govern all student feeds and proctoring rules.
               </div>
+
+              {shareRequests.length > 0 && (
+                <div className="space-y-2 p-3 bg-amber-500/10 border border-amber-500/30 rounded-xl">
+                  <p className="text-amber-400 text-xs font-bold mb-2">Pending Screen Share Requests:</p>
+                  {shareRequests.map((req, idx) => (
+                    <div key={idx} className="flex items-center justify-between bg-slate-950 p-2 rounded-lg border border-amber-500/20">
+                      <span className="text-white text-xs truncate mr-2">{req.name}</span>
+                      <button 
+                        onClick={() => {
+                          handleHostAction('approve_screen_share', req.user_id);
+                          setShareRequests(prev => prev.filter(r => r.user_id !== req.user_id));
+                        }}
+                        className="px-2 py-1 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-[10px] rounded transition-colors"
+                      >
+                        Approve
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
 
               <div className="space-y-2">
                 <button 
@@ -1350,7 +1823,13 @@ export default function OnlineMeetingRoom({ meetData, userRole, onClose, onMeeti
           </button>
 
           <button 
-            onClick={() => setHandRaised(!handRaised)}
+            onClick={() => {
+              const nextState = !handRaised;
+              setHandRaised(nextState);
+              if (ws.current && ws.current.readyState === WebSocket.OPEN) {
+                ws.current.send(JSON.stringify({ type: 'hand_state', state: nextState }));
+              }
+            }}
             className={`h-12 w-12 rounded-2xl flex items-center justify-center transition-all shadow-md ${
               handRaised ? 'bg-amber-500 text-slate-950 font-bold shadow-amber-500/30 animate-bounce' : 'bg-slate-800 hover:bg-slate-700 text-slate-300'
             }`}

@@ -9,7 +9,9 @@ from database import get_db
 from shared.models import User, Assignment, Submission, Class, Enrollment
 from schemas import AssignmentCreate, AssignmentOut, SubmissionCreate, SubmissionOut, GradeSubmission
 from dependencies import get_current_user, RoleChecker
+from agents.plagiarism_agent import PlagiarismAgent
 
+plagiarism_agent = PlagiarismAgent()
 router = APIRouter(
     prefix="/classes",
     tags=["Assignments"]
@@ -113,14 +115,14 @@ def get_assignments(
             
     return db.query(Assignment).filter(Assignment.class_id == class_id).all()
 
-@router.post("/assignments/{assignment_id}/submissions", response_model=SubmissionOut, status_code=status.HTTP_201_CREATED)
-def submit_assignment(
+@router.post("/{assignment_id}/submissions", response_model=SubmissionOut, status_code=status.HTTP_201_CREATED)
+async def submit_assignment(
     assignment_id: int,
     submission_in: SubmissionCreate,
     db: Session = Depends(get_db),
     student: User = Depends(RoleChecker(["student"]))
 ):
-    """Submits student homework, calculating plagiarism score against previous class submissions."""
+    """Submits student homework, calculating plagiarism score against previous class submissions and Vector DB."""
     assignment = db.query(Assignment).filter(Assignment.id == assignment_id).first()
     if not assignment:
         raise HTTPException(
@@ -148,29 +150,23 @@ def submit_assignment(
     # Extract text for comparison
     new_text = submission_in.submission_text or ""
     
-    # Calculate Plagiarism Score against previous class submissions
-    max_plagiarism = 0.0
+    # Calculate Plagiarism Score using our Advanced RAG Plagiarism Agent
+    plagiarism_score = 0.0
+    auto_grade = None
     if new_text.strip():
-        # Fetch previous submissions for the same assignment (excluding own)
-        prev_submissions = db.query(Submission.submission_text).filter(
-            Submission.assignment_id == assignment_id,
-            Submission.student_id != student.id
-        ).all()
-        
-        for (prev_text,) in prev_submissions:
-            if prev_text and prev_text.strip():
-                score = calculate_cosine_similarity(new_text, prev_text)
-                if score > max_plagiarism:
-                    max_plagiarism = score
-                    
-    # Format similarity percentage
-    plagiarism_score = round(max_plagiarism * 100, 2)
+        # Call the LangChain agent that searches Supabase PGVector
+        analysis = await plagiarism_agent.analyze_submission(str(student.id), new_text)
+        plagiarism_score = analysis.get("plagiarism_score", 0.0)
+        auto_grade = analysis.get("grade", None)
+        print(f"AI Plagiarism Agent output: {analysis}")
     
     if existing:
         # Overwrite submission
         existing.submission_text = new_text
         existing.file_url = submission_in.file_url
         existing.plagiarism_score = plagiarism_score
+        if auto_grade is not None:
+            existing.grade = auto_grade
         existing.submitted_at = datetime.datetime.utcnow()
         db.commit()
         db.refresh(existing)
@@ -181,7 +177,8 @@ def submit_assignment(
         student_id=student.id,
         submission_text=new_text,
         file_url=submission_in.file_url,
-        plagiarism_score=plagiarism_score
+        plagiarism_score=plagiarism_score,
+        grade=auto_grade
     )
     db.add(new_submission)
     db.commit()

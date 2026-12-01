@@ -1165,6 +1165,12 @@ def create_online_meet(
         PreRegisteredStudent.department == req.department,
         PreRegisteredStudent.section == req.section
     ).all()
+    if not students:
+        students = db.query(User).filter(
+            User.role == "student",
+            User.department == req.department
+        ).all()
+
     dept_admin = db.query(User).filter(
         User.role == "dept_admin",
         User.department == req.department
@@ -1193,6 +1199,36 @@ def create_online_meet(
     db.add(meet)
     db.commit()
     db.refresh(meet)
+
+    # Dispatch in-app notification to all students in this department/section & Dept Admin
+    try:
+        from routers.notifications import create_notification
+        create_notification(
+            db=db,
+            message=f"🔴 Live Online Class: {current_user.full_name} has scheduled/started {req.subject_name} ({req.topic}) for Section {req.section} at {req.start_time}.",
+            target_role="student",
+            target_department=req.department,
+            type_str="LiveClass"
+        )
+        for s in students:
+            create_notification(
+                db=db,
+                user_id=s.id,
+                message=f"🔴 Live Online Class: {current_user.full_name} started {req.subject_name} ({req.topic}) for Section {req.section}. Click to join now!",
+                target_role="student",
+                target_department=req.department,
+                type_str="LiveClass"
+            )
+        create_notification(
+            db=db,
+            message=f"📢 Faculty {current_user.full_name} started Online Class for {req.department} Section {req.section} ({req.subject_name}) at {req.start_time}.",
+            target_role="dept_admin",
+            target_department=req.department,
+            type_str="LiveClass"
+        )
+    except Exception as e:
+        print("Notification dispatch error:", e)
+
     t_name = current_user.full_name
     return {
         "id": meet.id,

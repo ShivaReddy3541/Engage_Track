@@ -247,7 +247,8 @@ def forgot_password(req: ForgotPasswordRequest, db: Session = Depends(get_db)):
     user.reset_token = token
     db.commit()
 
-    reset_url = f"http://localhost:5173/reset-password?token={token}"
+    frontend_url = os.getenv("FRONTEND_URL", "http://localhost:5173").rstrip("/")
+    reset_url = f"{frontend_url}/reset-password?token={token}"
     print(f"\n[PASSWORD RESET ENGINE] Generated link for {user.email}:\n{reset_url}\n")
     
     return {

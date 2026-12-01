@@ -620,7 +620,13 @@ export default function StudentDashboard() {
                       notificationsList.map(n => (
                         <div 
                           key={n.id} 
-                          onClick={() => { handleMarkNotificationRead(n.id); setShowNotifMenu(false); }}
+                          onClick={() => { 
+                            handleMarkNotificationRead(n.id); 
+                            setShowNotifMenu(false);
+                            if (n.type === 'LiveClass' || (n.message && (n.message.includes('Live Online Class') || n.message.includes('Online Class')))) {
+                              setActiveMenu('sessions');
+                            }
+                          }}
                           className={`p-2.5 rounded-xl border text-[10px] cursor-pointer transition-colors leading-normal ${
                             n.is_read 
                               ? 'bg-slate-50 border-slate-100 text-slate-500' 

@@ -72,9 +72,9 @@ const ProfileModal = ({ user, profile, isOpen, onClose, onUpdate, isAdminEdit = 
 
       let res;
       if (isAdminEdit && targetUser.id) {
-        res = await axios.put(`http://localhost:8000/api/admin/users/${targetUser.id}`, payload, { headers });
+        res = await axios.put(`/api/admin/users/${targetUser.id}`, payload, { headers });
       } else {
-        res = await axios.put(`http://localhost:8000/api/auth/profile`, payload, { headers });
+        res = await axios.put(`/api/auth/profile`, payload, { headers });
       }
 
       setSuccess('Profile updated successfully!');

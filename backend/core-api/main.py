@@ -25,9 +25,9 @@ app.include_router(export.router, prefix="/api")
 app.include_router(notifications.router, prefix="/api")
 app.include_router(wall.router, prefix="/api")
 app.include_router(chat.router, prefix="/api")
-from routers import meet_ws
+from routers import meet_ws, live_proctor
 app.include_router(meet_ws.router, prefix="/api/meet")
-
+app.include_router(live_proctor.router, prefix="/api")
 @app.get("/")
 def root():
     return {"message": "Welcome to EngageAI Core API"}

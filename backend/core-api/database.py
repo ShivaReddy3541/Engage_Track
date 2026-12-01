@@ -9,6 +9,12 @@ load_dotenv(os.path.join(_BASE_DIR, '.env'))
 _DEFAULT_DB_PATH = os.path.join(_BASE_DIR, "lms.db")
 DATABASE_URL = os.getenv("DATABASE_URL", f"sqlite:///{_DEFAULT_DB_PATH}")
 
+try:
+    from dns_fallback import get_safe_database_url
+    DATABASE_URL = get_safe_database_url(DATABASE_URL)
+except Exception as _e:
+    pass
+
 # SQLite multithreading safety configuration for FastAPI
 connect_args = {}
 if DATABASE_URL.startswith("sqlite"):
